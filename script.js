@@ -153,33 +153,34 @@ function shuffleArray(arr) {
   return arr;
 }
 
-function shuffleQuestionOptions(q) {
-  const paired = q.options.map((text, idx) => ({
-    text: text,
-    isCorrect: idx === q.correctIndex,
-  }));
-  shuffleArray(paired);
+// builds the quiz copy of a bank question with its options in the given order.
+// optionOrder[i] is the bank position of the option shown at position i,
+// e.g. [2, 0, 4, 1, 3] shows bank option 2 first. bankIndex and optionOrder
+// are kept on the copy so the quiz can be saved and rebuilt exactly.
+function buildQuestionFromBank(q, bankIndex, optionOrder) {
   return {
     question: q.question,
     category: q.category,
-    options: paired.map((item) => item.text),
-    correctIndex: paired.findIndex((item) => item.isCorrect),
+    options: optionOrder.map((bankOption) => q.options[bankOption]),
+    correctIndex: optionOrder.indexOf(q.correctIndex),
     explanation: q.explanation,
+    bankIndex: bankIndex,
+    optionOrder: [...optionOrder],
   };
 }
 
+function shuffleQuestionOptions(q, bankIndex) {
+  const optionOrder = shuffleArray(q.options.map((text, idx) => idx));
+  return buildQuestionFromBank(q, bankIndex, optionOrder);
+}
+
 function buildShuffledQuiz() {
-  const quiz = questionPool.map((q) =>
-    SHUFFLE_OPTIONS
-      ? shuffleQuestionOptions(q)
-      : {
-          question: q.question,
-          category: q.category,
-          options: [...q.options],
-          correctIndex: q.correctIndex,
-          explanation: q.explanation,
-        },
-  );
+  const quiz = questionPool.map((q) => {
+    const bankIndex = QUESTION_BANK.indexOf(q);
+    return SHUFFLE_OPTIONS
+      ? shuffleQuestionOptions(q, bankIndex)
+      : buildQuestionFromBank(q, bankIndex, q.options.map((text, idx) => idx));
+  });
   if (SHUFFLE_QUESTIONS) shuffleArray(quiz);
   return quiz.slice(0, QUIZ_QUESTION_COUNT);
 }
@@ -197,6 +198,8 @@ let markedQuestions = new Set();
 let isSubmitted = false;
 let timeRemaining = TOTAL_TIME;
 let timerInterval = null;
+// Date.now() value at which the running timer reaches 00:00 (null when stopped)
+let quizEndTime = null;
 let notificationTimeout = null;
 
 const el = (id) => document.getElementById(id);
@@ -274,6 +277,11 @@ const backToResultsBtn = el("back-to-results-btn");
 const restartDialog = el("restart-confirmation");
 const cancelRestartBtn = el("cancel-restart-btn");
 const confirmRestartBtn = el("confirm-restart-btn");
+
+const resumeDialog = el("resume-confirmation");
+const resumeMessageEl = el("resume-message");
+const resumeQuizBtn = el("resume-quiz-btn");
+const startNewQuizBtn = el("start-new-quiz-btn");
 
 const notificationContainerEl = el("notification-container");
 const notificationMessageEl = el("notification-message");
@@ -355,14 +363,27 @@ function updateTimerDisplay() {
   }
 }
 
-function startTimer() {
+// milliseconds left, read from the clock while the timer runs so it stays
+// accurate even when the browser slows down timers in background tabs
+function getLiveTimeRemainingMs() {
+  if (timerInterval !== null && quizEndTime !== null) {
+    return Math.max(0, quizEndTime - Date.now());
+  }
+  return timeRemaining * 1000;
+}
+
+// remainingMs is optional: a resumed quiz passes its exact milliseconds left
+function startTimer(remainingMs) {
   stopTimer();
+  const startMs =
+    typeof remainingMs === "number" ? remainingMs : timeRemaining * 1000;
+  quizEndTime = Date.now() + startMs;
   timerInterval = setInterval(() => {
     if (isSubmitted) {
       stopTimer();
       return;
     }
-    timeRemaining -= 1;
+    timeRemaining = Math.ceil(getLiveTimeRemainingMs() / 1000);
     updateTimerDisplay();
 
     if (timeRemaining <= 0) {
@@ -380,6 +401,7 @@ function stopTimer() {
     clearInterval(timerInterval);
     timerInterval = null;
   }
+  quizEndTime = null;
 }
 
 function updateStats() {
@@ -540,6 +562,7 @@ function selectAnswer(answerIndex) {
       ".",
     1500,
   );
+  saveSession();
 }
 
 function clearAnswer() {
@@ -554,12 +577,14 @@ function clearAnswer() {
     feedbackMessageEl.textContent =
       "Answer cleared. Please choose another answer.";
   showNotification("Answer to question " + (currentQuestionIndex + 1) + " cleared.");
+  saveSession();
 }
 
 function goToQuestion(index) {
   if (index < 0 || index >= TOTAL_QUESTIONS) return;
   currentQuestionIndex = index;
   renderQuestion();
+  saveSession();
 
   if (quizContainerEl)
     quizContainerEl.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -591,6 +616,7 @@ function toggleMark() {
     );
   }
   renderQuestion();
+  saveSession();
 }
 
 function togglePalette() {
@@ -668,7 +694,11 @@ function getGrade(percentage) {
 function submitQuiz(isAutoSubmit = false) {
   if (isSubmitted) return;
   isSubmitted = true;
+  // take the exact time left from the clock before the timer stops
+  timeRemaining = Math.ceil(getLiveTimeRemainingMs() / 1000);
   stopTimer();
+  // a submitted quiz is never kept as an unfinished session
+  clearSavedSession();
   closeDialog(submitDialog);
 
   const correct = getCorrectCount();
@@ -870,10 +900,292 @@ function resetQuiz() {
   updateTimerDisplay();
   renderQuestion();
   startTimer();
+  saveSession(); // replaces any previous unfinished session
   showNotification("Questions shuffled for a new attempt. Good luck!");
 
   if (quizContainerEl)
     quizContainerEl.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// ---------------------------------------------------------------------------
+// Save & resume
+// An unfinished quiz is saved in localStorage whenever its state changes, so it
+// can be resumed after a reload or after the browser was closed. Questions are
+// saved as references to QUESTION_BANK (plus their text and options, to detect
+// bank edits) and are rebuilt from the bank when the quiz is resumed.
+// ---------------------------------------------------------------------------
+
+const SAVE_KEY = "quizGame.session";
+const SAVE_VERSION = 1;
+
+let storageAvailable = null; // null = not checked yet
+let pendingSavedSession = null; // valid saved session waiting for Resume / Start New
+
+function isStorageAvailable() {
+  if (storageAvailable !== null) return storageAvailable;
+  try {
+    const testKey = SAVE_KEY + ".test";
+    localStorage.setItem(testKey, "1");
+    localStorage.removeItem(testKey);
+    storageAvailable = true;
+  } catch (e) {
+    storageAvailable = false;
+    console.warn("[Save] localStorage is not available. Progress will not be saved.", e);
+  }
+  return storageAvailable;
+}
+
+// everything needed to rebuild the current quiz exactly
+function createSessionSnapshot() {
+  return {
+    version: SAVE_VERSION,
+    status: "in-progress",
+    savedAt: Date.now(),
+    // read from the timer's end time, not the last tick, so it is never stale
+    remainingMs: Math.round(getLiveTimeRemainingMs()),
+    totalQuestions: TOTAL_QUESTIONS,
+    totalTime: TOTAL_TIME,
+    currentQuestionIndex: currentQuestionIndex,
+    questions: activeQuestions.map((q) => {
+      const bankQuestion = QUESTION_BANK[q.bankIndex];
+      return {
+        bankIndex: q.bankIndex,
+        question: bankQuestion.question,
+        options: [...bankQuestion.options], // original order, to detect edits
+        optionOrder: [...q.optionOrder],
+      };
+    }),
+    answers: [...userAnswers],
+    marked: [...markedQuestions].sort((a, b) => a - b),
+  };
+}
+
+// only unfinished quizzes are saved
+function saveSession() {
+  if (isSubmitted || activeQuestions.length !== TOTAL_QUESTIONS) return;
+  if (!isStorageAvailable()) return;
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(createSessionSnapshot()));
+  } catch (e) {
+    console.warn("[Save] Could not save quiz progress.", e);
+  }
+}
+
+function clearSavedSession() {
+  if (!isStorageAvailable()) return;
+  try {
+    localStorage.removeItem(SAVE_KEY);
+  } catch (e) {
+    console.warn("[Save] Could not remove saved quiz.", e);
+  }
+}
+
+function isAnswerIndex(value) {
+  return (
+    value === null ||
+    (Number.isInteger(value) && value >= 0 && value < REQUIRED_OPTION_COUNT)
+  );
+}
+
+function isPermutation(order, length) {
+  if (!Array.isArray(order) || order.length !== length) return false;
+  const seen = new Set();
+  return order.every((n) => {
+    if (!Number.isInteger(n) || n < 0 || n >= length || seen.has(n)) return false;
+    seen.add(n);
+    return true;
+  });
+}
+
+// checks saved data and rebuilds its questions from the current bank.
+// returns { ok: true, questions } or { ok: false, reason }
+function validateSavedSession(data, bank, pool) {
+  const fail = (reason) => ({ ok: false, reason: reason });
+
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return fail("saved data is not an object");
+  }
+  if (data.version !== SAVE_VERSION) {
+    return fail("saved data version " + JSON.stringify(data.version) + " is not supported");
+  }
+  if (data.status !== "in-progress") return fail("saved quiz is not in progress");
+  if (data.totalQuestions !== TOTAL_QUESTIONS || data.totalTime !== TOTAL_TIME) {
+    return fail("quiz settings changed since the quiz was saved");
+  }
+  if (!Number.isFinite(data.savedAt) || data.savedAt <= 0) {
+    return fail("save time is missing or invalid");
+  }
+  if (
+    !Number.isInteger(data.remainingMs) ||
+    data.remainingMs < 0 ||
+    data.remainingMs > TOTAL_TIME * 1000
+  ) {
+    return fail("remaining time is invalid");
+  }
+  if (
+    !Number.isInteger(data.currentQuestionIndex) ||
+    data.currentQuestionIndex < 0 ||
+    data.currentQuestionIndex >= TOTAL_QUESTIONS
+  ) {
+    return fail("current question index is out of range");
+  }
+  if (!Array.isArray(data.answers) || data.answers.length !== TOTAL_QUESTIONS) {
+    return fail("answers list has the wrong length");
+  }
+  if (!data.answers.every(isAnswerIndex)) return fail("an answer index is invalid");
+  if (
+    !Array.isArray(data.marked) ||
+    new Set(data.marked).size !== data.marked.length ||
+    !data.marked.every((n) => Number.isInteger(n) && n >= 0 && n < TOTAL_QUESTIONS)
+  ) {
+    return fail("review marks are invalid");
+  }
+  if (!Array.isArray(data.questions) || data.questions.length !== TOTAL_QUESTIONS) {
+    return fail("question list has the wrong length");
+  }
+
+  const usedBankIndexes = new Set();
+  const questions = [];
+
+  for (let i = 0; i < data.questions.length; i++) {
+    const saved = data.questions[i];
+    const label = "saved question " + (i + 1);
+
+    if (!saved || typeof saved !== "object") return fail(label + " is not an object");
+    if (
+      !Number.isInteger(saved.bankIndex) ||
+      saved.bankIndex < 0 ||
+      saved.bankIndex >= bank.length
+    ) {
+      return fail(label + " points to a question that does not exist");
+    }
+    if (usedBankIndexes.has(saved.bankIndex)) return fail(label + " is a duplicate");
+    usedBankIndexes.add(saved.bankIndex);
+
+    const bankQuestion = bank[saved.bankIndex];
+    if (!pool.includes(bankQuestion)) {
+      return fail(label + " no longer passes question bank validation");
+    }
+    if (saved.question !== bankQuestion.question) {
+      return fail(label + " text has changed in the question bank");
+    }
+    if (
+      !Array.isArray(saved.options) ||
+      saved.options.length !== bankQuestion.options.length ||
+      !saved.options.every((opt, idx) => opt === bankQuestion.options[idx])
+    ) {
+      return fail(label + " options have changed in the question bank");
+    }
+    if (!isPermutation(saved.optionOrder, bankQuestion.options.length)) {
+      return fail(label + " option order is invalid");
+    }
+
+    // same option order as before, so saved answers point to the same options
+    questions.push(buildQuestionFromBank(bankQuestion, saved.bankIndex, saved.optionOrder));
+  }
+
+  return { ok: true, questions: questions };
+}
+
+// reads and checks the saved quiz; anything unusable is removed
+function loadSavedSession() {
+  if (!isStorageAvailable()) return null;
+
+  let raw = null;
+  try {
+    raw = localStorage.getItem(SAVE_KEY);
+  } catch (e) {
+    console.warn("[Save] Could not read saved quiz.", e);
+    return null;
+  }
+  if (raw === null) return null;
+
+  let data = null;
+  let check = null;
+  try {
+    data = JSON.parse(raw);
+    check = validateSavedSession(data, QUESTION_BANK, questionPool);
+  } catch (e) {
+    check = { ok: false, reason: "saved data could not be read (" + e.message + ")" };
+  }
+
+  if (!check.ok) {
+    console.warn("[Save] Discarded saved quiz: " + check.reason + ".");
+    clearSavedSession();
+    showNotification("Your saved quiz couldn't be restored, so a new quiz was started.", 4000);
+    return null;
+  }
+  return { data: data, questions: check.questions };
+}
+
+// time left after the page was closed; never negative. If the clock moved
+// backwards (savedAt in the future) no time is deducted.
+function getRemainingTimeAfterAbsence(savedData, now) {
+  const elapsed = Math.max(0, now - savedData.savedAt);
+  return Math.max(0, savedData.remainingMs - elapsed);
+}
+
+// puts a validated saved session back into the quiz state
+function restoreSession(session, remainingMs) {
+  activeQuestions = session.questions;
+  currentQuestionIndex = session.data.currentQuestionIndex;
+  userAnswers = [...session.data.answers];
+  markedQuestions = new Set(session.data.marked);
+  isSubmitted = false;
+  timeRemaining = Math.ceil(remainingMs / 1000);
+}
+
+// restores the quiz and submits it with the existing logic (only once:
+// submitQuiz ignores repeat calls and removes the saved session)
+function submitExpiredSession(session) {
+  restoreSession(session, 0);
+  updateTimerDisplay();
+  renderQuestion();
+  console.info("[Save] Time ran out while the quiz was closed. Submitting automatically.");
+  submitQuiz(true);
+}
+
+function showResumePrompt(session) {
+  pendingSavedSession = session;
+  const answered = session.data.answers.filter((a) => a !== null).length;
+  const secondsLeft = Math.ceil(
+    getRemainingTimeAfterAbsence(session.data, Date.now()) / 1000,
+  );
+  if (resumeMessageEl) {
+    resumeMessageEl.textContent =
+      "You have an unfinished quiz: " + answered + " of " + TOTAL_QUESTIONS +
+      " questions answered, " + formatTime(secondsLeft) + " left. " +
+      "Would you like to continue it or start a new quiz?";
+  }
+  openDialog(resumeDialog);
+}
+
+function resumeSavedQuiz() {
+  const session = pendingSavedSession;
+  pendingSavedSession = null;
+  closeDialog(resumeDialog);
+  if (!session) return;
+
+  // time is measured when Resume is clicked, so time spent on the prompt counts
+  const remainingMs = getRemainingTimeAfterAbsence(session.data, Date.now());
+  if (remainingMs <= 0) {
+    submitExpiredSession(session);
+    return;
+  }
+
+  restoreSession(session, remainingMs);
+  updateTimerDisplay();
+  renderQuestion();
+  startTimer(remainingMs);
+  saveSession();
+  showNotification("Quiz resumed. Good luck!");
+}
+
+function startNewQuizFromPrompt() {
+  pendingSavedSession = null;
+  closeDialog(resumeDialog);
+  clearSavedSession();
+  resetQuiz(); // builds a new quiz, starts the timer and saves it
 }
 
 function initEventListeners() {
@@ -924,6 +1236,8 @@ function initEventListeners() {
     if (isSubmitted) return;
     if (submitDialog && submitDialog.open) return;
     if (restartDialog && restartDialog.open) return;
+    if (resumeDialog && resumeDialog.open) return;
+    if (pendingSavedSession) return; // waiting for Resume / Start New
 
     if (e.key === "ArrowRight") {
       e.preventDefault();
@@ -946,6 +1260,29 @@ function initEventListeners() {
     dlg.addEventListener("click", (e) => {
       if (e.target === dlg) closeDialog(dlg);
     });
+  });
+
+  if (resumeQuizBtn) resumeQuizBtn.addEventListener("click", resumeSavedQuiz);
+  if (startNewQuizBtn)
+    startNewQuizBtn.addEventListener("click", startNewQuizFromPrompt);
+  // the resume prompt needs an answer, so Escape does not close it.
+  // Some browsers close it anyway before the user has interacted with the
+  // page, so it is reopened while no choice has been made.
+  if (resumeDialog) {
+    const keepResumePromptOpen = () => {
+      if (pendingSavedSession && !resumeDialog.open) openDialog(resumeDialog);
+    };
+    resumeDialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      setTimeout(keepResumePromptOpen, 0);
+    });
+    resumeDialog.addEventListener("close", keepResumePromptOpen);
+  }
+
+  // save the exact time left when the page is hidden or closed
+  window.addEventListener("pagehide", saveSession);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveSession();
   });
 }
 
@@ -993,15 +1330,29 @@ function initQuiz() {
   }
   questionPool = validation.validQuestions;
 
-  activeQuestions = buildShuffledQuiz();
   if (totalQuestionsEl) totalQuestionsEl.textContent = TOTAL_QUESTIONS;
   if (finalTotalQuestionsEl)
     finalTotalQuestionsEl.textContent = TOTAL_QUESTIONS;
+
+  // an unfinished quiz from an earlier visit is offered first
+  const savedSession = loadSavedSession();
+  if (savedSession) {
+    initEventListeners();
+    if (getRemainingTimeAfterAbsence(savedSession.data, Date.now()) <= 0) {
+      submitExpiredSession(savedSession);
+    } else {
+      showResumePrompt(savedSession);
+    }
+    return;
+  }
+
+  activeQuestions = buildShuffledQuiz();
 
   updateTimerDisplay();
   initEventListeners();
   renderQuestion();
   startTimer();
+  saveSession(); // replaces any previous unfinished session
 }
 
 if (document.readyState === "loading") {

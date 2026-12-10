@@ -17,6 +17,7 @@ An interactive, browser-based quiz application built with **HTML, CSS, and JavaS
 - Clear an answer and change it before submitting.
 - Submit confirmation and quiz result screen.
 - Question bank validation when the page loads.
+- Automatic save: an unfinished quiz can be resumed after a reload or after closing the browser.
 
 ## Benefits
 
@@ -76,6 +77,15 @@ Each question is checked when the page loads:
 - The question is not a duplicate of an earlier one (case, extra spaces and trailing punctuation are ignored).
 
 Questions that fail are skipped, and a warning explaining why is shown in the browser console (F12). If fewer than 25 valid questions remain, the quiz does not start and shows a "Quiz could not be loaded" message instead.
+
+### Saving and resuming
+
+An unfinished quiz is saved in the browser's `localStorage` whenever you answer, clear, mark or move between questions, and when the page is hidden or closed. The next time you open the page you can choose **Resume Quiz** or **Start New Quiz**.
+
+- Resuming restores the same question order, answer order, selected answers, current question, review marks and remaining time.
+- Time keeps running while the page is closed. If it ran out, the quiz is submitted automatically when you return.
+- A submitted quiz is not saved. Saved data that is damaged, from an older version, or no longer matches the question bank is discarded and a new quiz starts.
+- If `localStorage` is unavailable (for example, it is blocked), the quiz works normally without saving.
 
 ## Adding Questions
 
