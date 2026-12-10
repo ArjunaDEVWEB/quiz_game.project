@@ -31,7 +31,7 @@ const QUESTION_BANK = [
       "Plants absorb carbon dioxide (CO₂) and release oxygen during photosynthesis.",
   },
   {
-    question: "Who was the first president of united states?",
+    question: "Who was the first president of the United States?",
     category: "History • United States",
     options: [
       "Thomas Jefferson",
@@ -107,7 +107,7 @@ const QUESTION_BANK = [
     category: "Science • Physics",
     options: [
       "Barometer",
-      "Amperemeter",
+      "Ammeter",
       "Thermometer",
       "Altimeter",
       "Speedometer",
@@ -215,7 +215,7 @@ const QUESTION_BANK = [
       "Mount Everest (8,849 m) in the Himalayas is the highest mountain in the world.",
   },
   {
-    question: "In what year did hiroshima and nagasaki bombings occur?",
+    question: "In what year did the Hiroshima and Nagasaki bombings occur?",
     category: "History • World War II",
     options: ["1942", "1945", "1949", "1950", "1955"],
     correctIndex: 1,
@@ -448,11 +448,11 @@ const QUESTION_BANK = [
     explanation: "The pancreas produces insulin, which regulates blood sugar levels.",
   },
   {
-    question: "What is the largest planet in our solar system?",
+    question: "What is the name of the galaxy that contains our solar system?",
     category: "Science • Astronomy",
-    options: ["Earth", "Jupiter", "Saturn", "Neptune", "Uranus"],
+    options: ["Andromeda Galaxy", "Milky Way", "Whirlpool Galaxy", "Sombrero Galaxy", "Triangulum Galaxy"],
     correctIndex: 1,
-    explanation: "Jupiter is the largest planet in our solar system, with a diameter of about 142,984 km.",
+    explanation: "Our solar system is located in the Milky Way, a spiral galaxy. Andromeda is the nearest large galaxy to the Milky Way.",
   },
   {
     question: "Which element is essential for the formation of bones and teeth?",

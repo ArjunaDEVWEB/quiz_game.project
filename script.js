@@ -11,6 +11,137 @@ const QUIZ_QUESTION_COUNT = 25;
 const SHUFFLE_QUESTIONS = true;
 const SHUFFLE_OPTIONS = true;
 
+// every question must have exactly this many options (one per answer button)
+const REQUIRED_OPTION_COUNT = 5;
+
+// questions that passed validation; the quiz is built from this list
+let questionPool = [];
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+// used to spot duplicates: ignores case, extra spaces and trailing punctuation
+function normalizeQuestionText(text) {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[?.!\s]+$/, "");
+}
+
+// checks the question bank and returns { ok, validQuestions, problems, fatalError }
+// invalid or duplicate questions are skipped; the quiz can only start if
+// at least QUIZ_QUESTION_COUNT valid questions remain
+function validateQuestionBank(bank) {
+  const result = { ok: false, validQuestions: [], problems: [], fatalError: "" };
+
+  if (!Array.isArray(bank)) {
+    result.fatalError =
+      "QUESTION_BANK is missing or is not an array. Check that QUESTION_BANK.js loaded correctly.";
+    return result;
+  }
+
+  const seenQuestions = new Map();
+
+  bank.forEach((q, index) => {
+    const number = index + 1;
+    const errors = [];
+
+    if (!q || typeof q !== "object") {
+      result.problems.push({ number, question: "(not an object)", errors: ["entry is not a question object"] });
+      return;
+    }
+
+    if (!isNonEmptyString(q.question)) {
+      errors.push("question text is missing or empty");
+    }
+
+    if (!Array.isArray(q.options)) {
+      errors.push("options is missing or is not an array");
+    } else {
+      if (q.options.length !== REQUIRED_OPTION_COUNT) {
+        errors.push(
+          "has " + q.options.length + " options, expected exactly " + REQUIRED_OPTION_COUNT,
+        );
+      }
+      if (!q.options.every(isNonEmptyString)) {
+        errors.push("one or more options are empty or not text");
+      }
+    }
+
+    const optionCount = Array.isArray(q.options) ? q.options.length : 0;
+    if (
+      !Number.isInteger(q.correctIndex) ||
+      q.correctIndex < 0 ||
+      q.correctIndex >= optionCount
+    ) {
+      errors.push(
+        "correctIndex " + JSON.stringify(q.correctIndex) +
+          " does not point to an option (must be 0 to " + (optionCount - 1) + ")",
+      );
+    }
+
+    if (!isNonEmptyString(q.explanation)) {
+      errors.push("explanation is missing or empty");
+    }
+
+    if (isNonEmptyString(q.question)) {
+      const key = normalizeQuestionText(q.question);
+      if (seenQuestions.has(key)) {
+        errors.push("duplicate of question #" + seenQuestions.get(key));
+      } else if (errors.length === 0) {
+        seenQuestions.set(key, number);
+      }
+    }
+
+    if (errors.length > 0) {
+      result.problems.push({
+        number,
+        question: isNonEmptyString(q.question) ? q.question : "(no question text)",
+        errors,
+      });
+    } else {
+      result.validQuestions.push(q);
+    }
+  });
+
+  if (result.validQuestions.length < QUIZ_QUESTION_COUNT) {
+    result.fatalError =
+      "Only " + result.validQuestions.length + " valid question(s) found, but the quiz needs at least " +
+      QUIZ_QUESTION_COUNT + ".";
+    return result;
+  }
+
+  result.ok = true;
+  return result;
+}
+
+function reportQuestionBankValidation(validation) {
+  validation.problems.forEach((p) => {
+    console.warn(
+      "[Question bank] Skipped question #" + p.number + ' "' + p.question + '": ' +
+        p.errors.join("; "),
+    );
+  });
+
+  if (!validation.ok) {
+    console.error("[Question bank] Quiz cannot start: " + validation.fatalError);
+    return;
+  }
+
+  if (validation.problems.length > 0) {
+    console.warn(
+      "[Question bank] " + validation.problems.length + " question(s) skipped. Using " +
+        validation.validQuestions.length + " valid questions.",
+    );
+  } else {
+    console.info(
+      "[Question bank] OK: " + validation.validQuestions.length + " questions passed validation.",
+    );
+  }
+}
+
 // fisher–Yates shuffle algorithm
 function shuffleArray(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
@@ -38,7 +169,7 @@ function shuffleQuestionOptions(q) {
 }
 
 function buildShuffledQuiz() {
-  const quiz = QUESTION_BANK.map((q) =>
+  const quiz = questionPool.map((q) =>
     SHUFFLE_OPTIONS
       ? shuffleQuestionOptions(q)
       : {
@@ -818,7 +949,50 @@ function initEventListeners() {
   });
 }
 
+// shown instead of the quiz when the question bank cannot be used
+function showQuestionBankError(message) {
+  if (questionNumberEl) questionNumberEl.textContent = "";
+  if (questionStatusEl) questionStatusEl.textContent = "";
+  if (questionTitleEl) questionTitleEl.textContent = "Quiz could not be loaded";
+  if (questionDescriptionEl) {
+    questionDescriptionEl.textContent =
+      message + " See the browser console for details.";
+  }
+
+  answerTextEls.forEach((textEl) => {
+    if (textEl) textEl.textContent = "";
+  });
+  answerButtons.forEach((btn) => {
+    if (btn) btn.disabled = true;
+  });
+  paletteButtons.forEach((btn) => {
+    btn.disabled = true;
+  });
+  [
+    prevBtn,
+    nextBtn,
+    clearAnswerBtn,
+    markQuestionBtn,
+    submitQuizBtn,
+    restartQuizBtn,
+  ].forEach((btn) => {
+    if (btn) btn.disabled = true;
+  });
+
+  updateTimerDisplay();
+}
+
 function initQuiz() {
+  const validation = validateQuestionBank(
+    typeof QUESTION_BANK !== "undefined" ? QUESTION_BANK : undefined,
+  );
+  reportQuestionBankValidation(validation);
+  if (!validation.ok) {
+    showQuestionBankError(validation.fatalError);
+    return;
+  }
+  questionPool = validation.validQuestions;
+
   activeQuestions = buildShuffledQuiz();
   if (totalQuestionsEl) totalQuestionsEl.textContent = TOTAL_QUESTIONS;
   if (finalTotalQuestionsEl)

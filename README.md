@@ -6,7 +6,7 @@ An interactive, browser-based quiz application built with **HTML, CSS, and JavaS
 
 ## Features
 
-- **50-question question bank** covering topics such as science, geography, mathematics, history, technology, art, and literature.
+- **110-question question bank** covering topics such as science, geography, mathematics, history, technology, art, literature, music, and sports.
 - **25 questions per attempt**, selected randomly from the question bank.
 - Randomized question order and answer options.
 - Five answer choices for each question.
@@ -16,6 +16,7 @@ An interactive, browser-based quiz application built with **HTML, CSS, and JavaS
 - Mark questions for review.
 - Clear an answer and change it before submitting.
 - Submit confirmation and quiz result screen.
+- Question bank validation when the page loads.
 
 ## Benefits
 
@@ -53,15 +54,44 @@ No package installation or build step is required.
 
 ```text
 quiz_game.project/
-├── index.html
-├── style.css
-├── script.js
+├── index.html         # Page layout: quiz, navigator, dialogs, results and review screens
+├── style.css          # Styling
+├── QUESTION_BANK.js   # All quiz questions (loaded before script.js)
+├── script.js          # Quiz logic: validation, shuffling, timer, scoring, review
 └── README.md
 ```
 
 ## How It Works
 
-The app keeps a bank of 50 questions in JavaScript. At the start of an attempt, it shuffles the question bank and uses 25 questions for that quiz. Answer options are also shuffled while keeping the correct answer associated with its option.
+The questions live in `QUESTION_BANK.js` (currently 110). When the page loads, `script.js` first validates the question bank, then shuffles the valid questions and uses 25 of them for that attempt. Answer options are also shuffled while keeping the correct answer associated with its option.
+
+### Question bank validation
+
+Each question is checked when the page loads:
+
+- The question text is not empty.
+- There are exactly 5 options, and none of them is empty.
+- `correctIndex` is a whole number from 0 to 4 that points to one of the options.
+- The explanation is not empty.
+- The question is not a duplicate of an earlier one (case, extra spaces and trailing punctuation are ignored).
+
+Questions that fail are skipped, and a warning explaining why is shown in the browser console (F12). If fewer than 25 valid questions remain, the quiz does not start and shows a "Quiz could not be loaded" message instead.
+
+## Adding Questions
+
+Add a new object to the `QUESTION_BANK` array in `QUESTION_BANK.js`:
+
+```js
+{
+  question: "Which planet is known as the Red Planet?",
+  category: "Science • Astronomy",
+  options: ["Venus", "Jupiter", "Saturn", "Mars", "Mercury"],
+  correctIndex: 3, // position of the correct option, counting from 0
+  explanation: "Mars looks red because of iron oxide on its surface.",
+},
+```
+
+Then reload the page and check the browser console for any validation warnings.
 
 ## Deployment
 
